@@ -76,15 +76,17 @@ class LidarUwbVisualizerNode(Node):
         stamp  = scan.header.stamp
         short  = Duration(sec=0, nanosec=int(0.3e9))
 
-        # 태그 예상 위치 (laser 프레임 기준)
-        tag_x = tag_y = None
+        # 태그 예상 위치 — 비교는 uwb 축, 시각화는 laser 축
+        tag_x_uwb = tag_y_uwb = None   # uwb 축: x=right, y=forward (태그 비교용)
+        tag_x_las = tag_y_las = None   # laser 축: x=forward, y=left (마커 시각화용)
         if self.uwb_theta is not None and self.uwb_avg_dist is not None:
-            # uwb_follower의 theta 정의: theta=atan2(lateral_x, forward_y)
-            # 시각화 축(uwb): x=lateral, y=forward
             t = self.theta_sign * self.uwb_theta
             d = self.uwb_avg_dist
-            tag_x = d * math.sin(t)
-            tag_y = d * math.cos(t)
+            tag_x_uwb = d * math.sin(t)   # lateral (right)
+            tag_y_uwb = d * math.cos(t)   # forward
+            # uwb→laser: laser_x = uwb_y(forward), laser_y = -uwb_x(right→left 부호반전)
+            tag_x_las = tag_y_uwb
+            tag_y_las = -tag_x_uwb
 
         green_pts, red_pts = [], []
         green_xy,  red_xy  = [], []
@@ -94,26 +96,27 @@ class LidarUwbVisualizerNode(Node):
             if self.min_range <= r <= self.max_range and math.isfinite(r):
                 lx = r * math.cos(angle)
                 ly = r * math.sin(angle)
+
+                # 태그 분류 비교는 uwb 축으로
                 if self.rotate_to_uwb:
-                    # laser: x=forward, y=left  -> uwb: x=right(lateral), y=forward
                     px = -ly
                     py = lx
                 else:
                     px = lx
                     py = ly
 
-                # 추가 yaw 보정 (예: 180도 반전)
                 if abs(self.lidar_yaw_offset_rad) > 1e-9:
                     c = math.cos(self.lidar_yaw_offset_rad)
                     s = math.sin(self.lidar_yaw_offset_rad)
                     px, py = (px * c - py * s), (px * s + py * c)
 
-                if tag_x is not None and math.hypot(px - tag_x, py - tag_y) <= self.tag_radius:
-                    green_pts.append(Point(x=px, y=py, z=0.0))
-                    green_xy.append((px, py))
+                # 마커 좌표는 laser 프레임(원시 스캔과 일치)
+                if tag_x_uwb is not None and math.hypot(px - tag_x_uwb, py - tag_y_uwb) <= self.tag_radius:
+                    green_pts.append(Point(x=lx, y=ly, z=0.0))
+                    green_xy.append((lx, ly))
                 else:
-                    red_pts.append(Point(x=px, y=py, z=0.0))
-                    red_xy.append((px, py))
+                    red_pts.append(Point(x=lx, y=ly, z=0.0))
+                    red_xy.append((lx, ly))
             angle += scan.angle_increment
 
         # 플롯용 캐시 갱신
@@ -125,7 +128,7 @@ class LidarUwbVisualizerNode(Node):
         # ── 초록: 태그 보유자 ─────────────────────────────────────────────
         if green_pts:
             mg = Marker()
-            mg.header.frame_id = self.visual_frame
+            mg.header.frame_id = frame
             mg.header.stamp    = stamp
             mg.ns, mg.id       = 'scan_tag', 0
             mg.type            = Marker.SPHERE_LIST
@@ -139,7 +142,7 @@ class LidarUwbVisualizerNode(Node):
         # ── 빨강: 일반 장애물 ─────────────────────────────────────────────
         if red_pts:
             mr = Marker()
-            mr.header.frame_id = self.visual_frame
+            mr.header.frame_id = frame
             mr.header.stamp    = stamp
             mr.ns, mr.id       = 'scan_obstacle', 1
             mr.type            = Marker.SPHERE_LIST
@@ -151,9 +154,9 @@ class LidarUwbVisualizerNode(Node):
             markers.append(mr)
 
         # ── 태그 방향 화살표 ──────────────────────────────────────────────
-        if tag_x is not None:
+        if tag_x_las is not None:
             arr = Marker()
-            arr.header.frame_id = self.visual_frame
+            arr.header.frame_id = frame
             arr.header.stamp    = stamp
             arr.ns, arr.id      = 'tag_arrow', 2
             arr.type            = Marker.ARROW
@@ -164,7 +167,7 @@ class LidarUwbVisualizerNode(Node):
             arr.scale.z = 0.08   # head 길이
             arr.color.r, arr.color.g, arr.color.b, arr.color.a = 0.2, 1.0, 0.3, 0.9
             arr.points = [Point(x=0.0, y=0.0, z=0.0),
-                          Point(x=tag_x, y=tag_y, z=0.0)]
+                          Point(x=tag_x_las, y=tag_y_las, z=0.0)]
             markers.append(arr)
 
             # 태그 인식 반경 원
@@ -172,11 +175,11 @@ class LidarUwbVisualizerNode(Node):
             for i in range(73):
                 a = 2.0 * math.pi * i / 72
                 circle_pts.append(
-                    Point(x=tag_x + self.tag_radius * math.cos(a),
-                          y=tag_y + self.tag_radius * math.sin(a),
+                    Point(x=tag_x_las + self.tag_radius * math.cos(a),
+                          y=tag_y_las + self.tag_radius * math.sin(a),
                           z=0.0))
             mc = Marker()
-            mc.header.frame_id = self.visual_frame
+            mc.header.frame_id = frame
             mc.header.stamp    = stamp
             mc.ns, mc.id       = 'tag_circle', 3
             mc.type            = Marker.LINE_STRIP
